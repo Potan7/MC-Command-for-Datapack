@@ -1,7 +1,6 @@
 package com.potan.mapmakerutils.util;
 
 import com.google.gson.*;
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -86,7 +85,7 @@ public class DialogJsonGenerator {
 
     public static class Option {
         public String id = "";
-        public String display = "";
+        public String display;
         public boolean initial = false;
 
         public Option(String id, String display, boolean initial) {
@@ -127,11 +126,11 @@ public class DialogJsonGenerator {
     private static JsonElement parseTextComponent(String input) {
         if (input == null) return new JsonPrimitive("");
         String trimmed = input.trim();
-        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             try {
-                return JsonParser.parseString(trimmed);
-            } catch (Exception e) {
-                // Fall back to plain string
+                return DialogEditorValidator.parseJson(trimmed);
+            } catch (RuntimeException e) {
+                throw new IllegalArgumentException("Invalid text component JSON: " + e.getMessage(), e);
             }
         }
         return new JsonPrimitive(input);
@@ -140,7 +139,13 @@ public class DialogJsonGenerator {
     private static String stringifyTextComponent(JsonElement element) {
         if (element == null) return "";
         if (element.isJsonPrimitive()) {
-            return element.getAsString();
+            String text = element.getAsString();
+            if (text.stripLeading().startsWith("{") || text.stripLeading().startsWith("[")) {
+                JsonObject literal = new JsonObject();
+                literal.addProperty("text", text);
+                return literal.toString();
+            }
+            return text;
         }
         return element.toString();
     }
@@ -155,17 +160,9 @@ public class DialogJsonGenerator {
         return switch (cleanNamespacedType(afterAction)) {
             case "none" -> "none";
             case "wait_for_response" -> "wait_for_response";
-            default -> "close";
+            case "", "close" -> "close";
+            default -> throw new IllegalArgumentException("Unknown after_action: " + afterAction);
         };
-    }
-
-    private static String normalizeInputKey(String key, int index) {
-        String value = key == null ? "" : key.replaceAll("[^A-Za-z0-9_]", "_");
-        return value.isEmpty() ? "input_" + index : value;
-    }
-
-    private static int clamp(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
     }
 
     // --- Serialization logic ---
@@ -184,8 +181,7 @@ public class DialogJsonGenerator {
         }
 
         String afterAction = normalizeAfterAction(model.afterAction);
-        boolean pause = afterAction.equals("none") ? false : model.pause;
-        if (!pause) {
+        if (!model.pause) {
             root.addProperty("pause", false);
         }
 
@@ -202,26 +198,16 @@ public class DialogJsonGenerator {
                 if (elem.type.equals("minecraft:plain_message")) {
                     elemObj.add("contents", parseTextComponent(elem.contents));
                     if (elem.width != 200) {
-                        elemObj.addProperty("width", clamp(elem.width, 1, 1024));
+                        elemObj.addProperty("width", elem.width);
                     }
                 } else if (elem.type.equals("minecraft:item")) {
                     JsonObject itemObj = new JsonObject();
-                    String itemId = elem.itemId == null || elem.itemId.isBlank() || elem.itemId.equals("minecraft:air")
-                        ? "minecraft:stone"
-                        : elem.itemId;
-                    itemObj.addProperty("id", itemId);
+                    itemObj.addProperty("id", elem.itemId);
                     if (elem.itemCount != 1) {
-                        itemObj.addProperty("count", clamp(elem.itemCount, 1, 99));
+                        itemObj.addProperty("count", elem.itemCount);
                     }
                     if (elem.itemComponents != null && !elem.itemComponents.trim().isEmpty()) {
-                        try {
-                            JsonElement compJson = JsonParser.parseString(elem.itemComponents);
-                            if (compJson.isJsonObject()) {
-                                itemObj.add("components", compJson);
-                            }
-                        } catch (Exception e) {
-                            // Invalid component patches are omitted.
-                        }
+                        itemObj.add("components", parseObject(elem.itemComponents, "Item components"));
                     }
                     elemObj.add("item", itemObj);
 
@@ -235,10 +221,10 @@ public class DialogJsonGenerator {
                         elemObj.addProperty("show_tooltip", false);
                     }
                     if (elem.itemWidth != 16) {
-                        elemObj.addProperty("width", clamp(elem.itemWidth, 1, 256));
+                        elemObj.addProperty("width", elem.itemWidth);
                     }
                     if (elem.itemHeight != 16) {
-                        elemObj.addProperty("height", clamp(elem.itemHeight, 1, 256));
+                        elemObj.addProperty("height", elem.itemHeight);
                     }
                 }
                 bodyArray.add(elemObj);
@@ -249,31 +235,25 @@ public class DialogJsonGenerator {
         // Inputs
         if (model.inputs != null && !model.inputs.isEmpty()) {
             JsonArray inputsArray = new JsonArray();
-            for (int inputIndex = 0; inputIndex < model.inputs.size(); inputIndex++) {
-                InputControl input = model.inputs.get(inputIndex);
+            for (InputControl input : model.inputs) {
                 JsonObject inputObj = new JsonObject();
                 inputObj.addProperty("type", input.type);
-                inputObj.addProperty("key", normalizeInputKey(input.key, inputIndex + 1));
+                inputObj.addProperty("key", input.key);
                 inputObj.add("label", parseTextComponent(input.label));
 
                 switch (input.type) {
                     case "minecraft:text":
                         if (input.width != 200) {
-                            inputObj.addProperty("width", clamp(input.width, 1, 1024));
+                            inputObj.addProperty("width", input.width);
                         }
                         if (!input.labelVisible) {
                             inputObj.addProperty("label_visible", false);
                         }
-                        int maxLength = Math.max(1, input.maxLength);
-                        String initialText = input.initialText == null ? "" : input.initialText;
-                        if (initialText.length() > maxLength) {
-                            initialText = initialText.substring(0, maxLength);
+                        if (input.initialText != null && !input.initialText.isEmpty()) {
+                            inputObj.addProperty("initial", input.initialText);
                         }
-                        if (!initialText.isEmpty()) {
-                            inputObj.addProperty("initial", initialText);
-                        }
-                        if (maxLength != 32) {
-                            inputObj.addProperty("max_length", maxLength);
+                        if (input.maxLength != 32) {
+                            inputObj.addProperty("max_length", input.maxLength);
                         }
                         if (input.multiline) {
                             JsonObject multilineObj = new JsonObject();
@@ -281,7 +261,7 @@ public class DialogJsonGenerator {
                                 multilineObj.addProperty("max_lines", input.maxLines);
                             }
                             if (input.multilineHeight > 0) {
-                                multilineObj.addProperty("height", clamp(input.multilineHeight, 1, 512));
+                                multilineObj.addProperty("height", input.multilineHeight);
                             }
                             inputObj.add("multiline", multilineObj);
                         }
@@ -299,46 +279,26 @@ public class DialogJsonGenerator {
                         break;
                     case "minecraft:single_option":
                         if (input.width != 200) {
-                            inputObj.addProperty("width", clamp(input.width, 1, 1024));
+                            inputObj.addProperty("width", input.width);
                         }
                         if (!input.labelVisible) {
                             inputObj.addProperty("label_visible", false);
                         }
-                        JsonArray optionsArray = new JsonArray();
-                        List<Option> options = input.options.isEmpty()
-                            ? List.of(new Option("option", "", true))
-                            : input.options;
-                        boolean initialWritten = false;
-                        for (Option opt : options) {
-                            JsonObject optObj = new JsonObject();
-                            String optionId = opt.id == null || opt.id.isEmpty() ? "option" : opt.id;
-                            optObj.addProperty("id", optionId);
-                            if (opt.display != null && !opt.display.isEmpty()) {
-                                optObj.add("display", parseTextComponent(opt.display));
-                            }
-                            if (opt.initial && !initialWritten) {
-                                optObj.addProperty("initial", true);
-                                initialWritten = true;
-                            }
-                            optionsArray.add(optObj);
-                        }
-                        inputObj.add("options", optionsArray);
+                        inputObj.add("options", encodeOptions(input.options));
                         break;
                     case "minecraft:number_range":
                         if (input.labelFormat != null && !input.labelFormat.equals("options.generic_value")) {
                             inputObj.addProperty("label_format", input.labelFormat);
                         }
                         if (input.width != 200) {
-                            inputObj.addProperty("width", clamp(input.width, 1, 1024));
+                            inputObj.addProperty("width", input.width);
                         }
                         inputObj.addProperty("start", input.start);
                         inputObj.addProperty("end", input.end);
-                        if (input.step != null && input.step > 0) {
+                        if (input.step != null) {
                             inputObj.addProperty("step", input.step);
                         }
-                        if (input.initialFloat != null
-                            && input.initialFloat >= Math.min(input.start, input.end)
-                            && input.initialFloat <= Math.max(input.start, input.end)) {
+                        if (input.initialFloat != null) {
                             inputObj.addProperty("initial", input.initialFloat);
                         }
                         break;
@@ -364,12 +324,9 @@ public class DialogJsonGenerator {
                 for (ClickAction action : model.actions) {
                     actArray.add(serializeClickAction(action));
                 }
-                if (actArray.isEmpty()) {
-                    actArray.add(serializeClickAction(new ClickAction("", "close")));
-                }
                 root.add("actions", actArray);
                 if (model.columns != 2) {
-                    root.addProperty("columns", Math.max(1, model.columns));
+                    root.addProperty("columns", model.columns);
                 }
                 if (model.exitAction != null && !model.exitAction.label.isEmpty()) {
                     root.add("exit_action", serializeClickAction(model.exitAction));
@@ -377,10 +334,10 @@ public class DialogJsonGenerator {
                 break;
             case "minecraft:server_links":
                 if (model.columns != 2) {
-                    root.addProperty("columns", Math.max(1, model.columns));
+                    root.addProperty("columns", model.columns);
                 }
                 if (model.buttonWidth != 150) {
-                    root.addProperty("button_width", clamp(model.buttonWidth, 1, 1024));
+                    root.addProperty("button_width", model.buttonWidth);
                 }
                 if (model.exitAction != null && !model.exitAction.label.isEmpty()) {
                     root.add("exit_action", serializeClickAction(model.exitAction));
@@ -390,21 +347,21 @@ public class DialogJsonGenerator {
                 JsonArray dlArray = new JsonArray();
                 for (String dl : model.dialogs) {
                     if (dl.trim().startsWith("{")) {
-                        try {
-                            dlArray.add(JsonParser.parseString(dl));
-                        } catch (Exception e) {
-                            dlArray.add(dl);
-                        }
+                        dlArray.add(parseObject(dl, "Inline dialog"));
                     } else {
                         dlArray.add(dl);
                     }
                 }
-                root.add("dialogs", dlArray);
+                if (model.dialogs.size() == 1 && model.dialogs.getFirst().startsWith("#")) {
+                    root.addProperty("dialogs", model.dialogs.getFirst());
+                } else {
+                    root.add("dialogs", dlArray);
+                }
                 if (model.columns != 2) {
-                    root.addProperty("columns", Math.max(1, model.columns));
+                    root.addProperty("columns", model.columns);
                 }
                 if (model.buttonWidth != 150) {
-                    root.addProperty("button_width", clamp(model.buttonWidth, 1, 1024));
+                    root.addProperty("button_width", model.buttonWidth);
                 }
                 if (model.exitAction != null && !model.exitAction.label.isEmpty()) {
                     root.add("exit_action", serializeClickAction(model.exitAction));
@@ -416,6 +373,41 @@ public class DialogJsonGenerator {
         return gson.toJson(root);
     }
 
+    public static JsonArray encodeOptions(List<Option> options) {
+        JsonArray array = new JsonArray();
+        for (Option option : options) {
+            JsonObject entry = new JsonObject();
+            entry.addProperty("id", option.id);
+            if (option.display != null) {
+                entry.add("display", parseTextComponent(option.display));
+            }
+            if (option.initial) entry.addProperty("initial", true);
+            array.add(entry);
+        }
+        return array;
+    }
+
+    public static List<Option> parseOptions(String json) {
+        List<Option> options = new ArrayList<>();
+        for (JsonElement element : DialogEditorValidator.parseJson(json).getAsJsonArray()) {
+            if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+                options.add(new Option(element.getAsString(), null, false));
+                continue;
+            }
+            var entry = element.getAsJsonObject();
+            var id = entry.get("id");
+            var initial = entry.get("initial");
+            if (id == null || !id.isJsonPrimitive() || !id.getAsJsonPrimitive().isString()
+                    || (initial != null && (!initial.isJsonPrimitive() || !initial.getAsJsonPrimitive().isBoolean()))) {
+                throw new IllegalArgumentException("Each option requires a string id and an optional boolean initial.");
+            }
+            var label = entry.get("display");
+            String display = label == null || label.isJsonNull() ? null : stringifyTextComponent(label);
+            options.add(new Option(id.getAsString(), display, initial != null && initial.getAsBoolean()));
+        }
+        return options;
+    }
+
     private static JsonObject serializeClickAction(ClickAction action) {
         JsonObject obj = new JsonObject();
         if (action == null) {
@@ -425,7 +417,6 @@ public class DialogJsonGenerator {
         
         String actType = action.action == null ? "" : action.action.type;
         String cleanType = cleanNamespacedType(actType);
-        boolean hasAction = isUsableAction(action, cleanType);
 
         obj.add("label", parseButtonLabel(action.label));
 
@@ -433,10 +424,10 @@ public class DialogJsonGenerator {
             obj.add("tooltip", parseTextComponent(action.tooltip));
         }
         if (action.width != 150) {
-            obj.addProperty("width", clamp(action.width, 1, 1024));
+            obj.addProperty("width", action.width);
         }
 
-        if (!hasAction) {
+        if (cleanType.isEmpty() || cleanType.equals("close")) {
             return obj;
         }
 
@@ -462,27 +453,15 @@ public class DialogJsonGenerator {
             case "show_dialog":
                 String sdId = action.action.showDialogId != null ? action.action.showDialogId : "";
                 if (sdId.trim().startsWith("{")) {
-                    try {
-                        actObj.add("dialog", JsonParser.parseString(sdId));
-                    } catch (Exception e) {
-                        actObj.addProperty("dialog", sdId);
-                    }
+                    actObj.add("dialog", parseObject(sdId, "Inline dialog"));
                 } else {
                     actObj.addProperty("dialog", sdId);
                 }
                 break;
             case "custom":
                 actObj.addProperty("id", action.action.customId != null ? action.action.customId : "");
-                if (action.action.customPayload != null && !action.action.customPayload.isEmpty()) {
-                    if (action.action.customPayload.trim().startsWith("{")) {
-                        try {
-                            actObj.add("payload", JsonParser.parseString(action.action.customPayload));
-                        } catch (Exception e) {
-                            actObj.addProperty("payload", action.action.customPayload);
-                        }
-                    } else {
-                        actObj.addProperty("payload", action.action.customPayload);
-                    }
+                if (action.action.customPayload != null && !action.action.customPayload.isBlank()) {
+                    actObj.add("payload", DialogEditorValidator.parseJson(action.action.customPayload));
                 }
                 break;
             case "dynamic/run_command":
@@ -490,15 +469,8 @@ public class DialogJsonGenerator {
                 break;
             case "dynamic/custom":
                 actObj.addProperty("id", action.action.dynamicCustomId != null ? action.action.dynamicCustomId : "");
-                if (action.action.dynamicAdditions != null && !action.action.dynamicAdditions.isEmpty()) {
-                    try {
-                        JsonElement additions = JsonParser.parseString(action.action.dynamicAdditions);
-                        if (additions.isJsonObject()) {
-                            actObj.add("additions", additions);
-                        }
-                    } catch (Exception e) {
-                        // Invalid compound additions are omitted.
-                    }
+                if (action.action.dynamicAdditions != null && !action.action.dynamicAdditions.isBlank()) {
+                    actObj.add("additions", parseObject(action.action.dynamicAdditions, "Dynamic custom additions"));
                 }
                 break;
         }
@@ -507,39 +479,11 @@ public class DialogJsonGenerator {
         return obj;
     }
 
-    private static boolean isUsableAction(ClickAction action, String cleanType) {
-        if (action.action == null) return false;
-        return switch (cleanType) {
-            case "open_url" -> isValidUrl(action.action.url);
-            case "run_command", "suggest_command", "copy_to_clipboard", "dynamic/run_command" -> true;
-            case "change_page" -> action.action.page > 0;
-            case "show_dialog" -> isInlineObject(action.action.showDialogId) || isValidIdentifier(action.action.showDialogId);
-            case "custom" -> isValidIdentifier(action.action.customId);
-            case "dynamic/custom" -> isValidIdentifier(action.action.dynamicCustomId);
-            default -> false;
-        };
-    }
-
-    private static boolean isValidUrl(String value) {
-        if (value == null || value.isBlank()) return false;
+    private static JsonObject parseObject(String value, String field) {
         try {
-            URI uri = URI.create(value);
-            return uri.isAbsolute();
-        } catch (IllegalArgumentException ignored) {
-            return false;
-        }
-    }
-
-    private static boolean isValidIdentifier(String value) {
-        return value != null && value.matches("^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$");
-    }
-
-    private static boolean isInlineObject(String value) {
-        if (value == null || !value.trim().startsWith("{")) return false;
-        try {
-            return JsonParser.parseString(value).isJsonObject();
-        } catch (Exception ignored) {
-            return false;
+            return DialogEditorValidator.parseJson(value).getAsJsonObject();
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException(field + " must be a valid JSON object.", e);
         }
     }
 
@@ -576,7 +520,7 @@ public class DialogJsonGenerator {
 
     public static DialogModel deserialize(String jsonString) {
         DialogModel model = new DialogModel();
-        JsonElement rootEl = JsonParser.parseString(jsonString);
+        JsonElement rootEl = DialogEditorValidator.parseDialogJson(jsonString);
         if (!rootEl.isJsonObject()) return model;
         JsonObject root = rootEl.getAsJsonObject();
 
@@ -686,15 +630,7 @@ public class DialogJsonGenerator {
                         if (inputObj.has("width")) input.width = inputObj.get("width").getAsInt();
                         if (inputObj.has("label_visible")) input.labelVisible = inputObj.get("label_visible").getAsBoolean();
                         if (inputObj.has("options")) {
-                            JsonArray optArray = inputObj.getAsJsonArray("options");
-                            for (JsonElement o : optArray) {
-                                if (!o.isJsonObject()) continue;
-                                JsonObject oObj = o.getAsJsonObject();
-                                String id = oObj.has("id") ? oObj.get("id").getAsString() : "";
-                                String disp = oObj.has("display") ? stringifyTextComponent(oObj.get("display")) : "";
-                                boolean init = oObj.has("initial") && oObj.get("initial").getAsBoolean();
-                                input.options.add(new Option(id, disp, init));
-                            }
+                            input.options = parseOptions(inputObj.get("options").toString());
                         }
                         break;
                     case "minecraft:number_range":
@@ -710,6 +646,12 @@ public class DialogJsonGenerator {
                 }
                 model.inputs.add(input);
             }
+        }
+
+        if (root.has("exit_action")) {
+            model.exitAction = deserializeClickAction(root.getAsJsonObject("exit_action"));
+        } else {
+            model.exitAction = new ClickAction("", "close");
         }
 
         // Actions / Custom fields depending on Type
@@ -744,38 +686,24 @@ public class DialogJsonGenerator {
                     }
                 }
                 if (root.has("columns")) model.columns = root.get("columns").getAsInt();
-                if (root.has("exit_action")) {
-                    model.exitAction = deserializeClickAction(root.getAsJsonObject("exit_action"));
-                    if (model.exitAction.label.isEmpty()) {
-                        model.exitAction.label = "gui.back";
-                    }
-                }
                 break;
             case "minecraft:server_links":
                 if (root.has("columns")) model.columns = root.get("columns").getAsInt();
                 if (root.has("button_width")) model.buttonWidth = root.get("button_width").getAsInt();
-                if (root.has("exit_action")) {
-                    model.exitAction = deserializeClickAction(root.getAsJsonObject("exit_action"));
-                    if (model.exitAction.label.isEmpty()) {
-                        model.exitAction.label = "gui.back";
-                    }
-                }
                 break;
             case "minecraft:dialog_list":
                 if (root.has("dialogs")) {
-                    JsonArray dlArray = root.getAsJsonArray("dialogs");
-                    for (JsonElement d : dlArray) {
-                        model.dialogs.add(d.isJsonObject() ? d.toString() : d.getAsString());
+                    JsonElement dialogs = root.get("dialogs");
+                    if (dialogs.isJsonArray()) {
+                        for (JsonElement dialog : dialogs.getAsJsonArray()) {
+                            model.dialogs.add(dialog.isJsonObject() ? dialog.toString() : dialog.getAsString());
+                        }
+                    } else {
+                        model.dialogs.add(dialogs.isJsonObject() ? dialogs.toString() : dialogs.getAsString());
                     }
                 }
                 if (root.has("columns")) model.columns = root.get("columns").getAsInt();
                 if (root.has("button_width")) model.buttonWidth = root.get("button_width").getAsInt();
-                if (root.has("exit_action")) {
-                    model.exitAction = deserializeClickAction(root.getAsJsonObject("exit_action"));
-                    if (model.exitAction.label.isEmpty()) {
-                        model.exitAction.label = "gui.back";
-                    }
-                }
                 break;
         }
 
@@ -817,7 +745,7 @@ public class DialogJsonGenerator {
                     if (actObj.has("id")) action.action.customId = actObj.get("id").getAsString();
                     if (actObj.has("payload")) {
                         JsonElement pEl = actObj.get("payload");
-                        action.action.customPayload = pEl.isJsonObject() ? pEl.toString() : pEl.getAsString();
+                        action.action.customPayload = pEl.toString();
                     }
                     break;
                 case "dynamic/run_command":

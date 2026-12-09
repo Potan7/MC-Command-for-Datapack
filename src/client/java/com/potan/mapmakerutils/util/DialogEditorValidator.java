@@ -1,17 +1,21 @@
 package com.potan.mapmakerutils.util;
 
 import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.Strictness;
 import com.mojang.serialization.JsonOps;
 import com.potan.mapmakerutils.util.DialogJsonGenerator.*;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.resources.RegistryOps;
+import net.minecraft.server.dialog.Dialog;
 
 import java.net.URI;
 import java.util.HashSet;
 import java.util.Set;
 
 public class DialogEditorValidator {
+    private static final Gson STRICT_JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
 
     public static class ValidationResult {
         private final boolean valid;
@@ -40,6 +44,24 @@ public class DialogEditorValidator {
     }
 
     public static ValidationResult validateForExport(DialogModel model, RegistryAccess registryAccess) {
+        var result = validateForm(model);
+        if (!result.isValid()) return result;
+        try {
+            return validateForExport(DialogJsonGenerator.serialize(model, false), registryAccess);
+        } catch (RuntimeException e) {
+            return ValidationResult.error(e.getMessage());
+        }
+    }
+
+    public static ValidationResult validateForm(DialogModel model) {
+        try {
+            return validateFormFields(model);
+        } catch (RuntimeException e) {
+            return ValidationResult.error(e.getMessage());
+        }
+    }
+
+    private static ValidationResult validateFormFields(DialogModel model) {
         if (model.type.equals("minecraft:multi_action") && model.actions.isEmpty()) {
             return ValidationResult.error("Multi-action dialogs require at least one action.");
         }
@@ -84,12 +106,12 @@ public class DialogEditorValidator {
         }
 
         if (model.type.equals("minecraft:dialog_list")) {
-            if (model.dialogs.isEmpty()) {
-                return ValidationResult.error("Dialog-list dialogs require at least one dialog.");
-            }
             for (String dialog : model.dialogs) {
+                if (model.dialogs.size() == 1 && isDialogTag(dialog)) {
+                    continue;
+                }
                 if (!isValidIdentifier(dialog) && !isJsonObject(dialog)) {
-                    return ValidationResult.error("Dialog list contains an invalid dialog ID or inline dialog object.");
+                    return ValidationResult.error("Use a single #dialog tag, or a list of dialog IDs and inline dialogs.");
                 }
             }
         }
@@ -132,22 +154,34 @@ public class DialogEditorValidator {
                 break;
         }
 
+        return ValidationResult.success();
+    }
+
+    public static ValidationResult validateForExport(String json, RegistryAccess registryAccess) {
         try {
-            JsonElement json = JsonParser.parseString(DialogJsonGenerator.serialize(model, false));
-            com.mojang.serialization.DynamicOps<JsonElement> ops = JsonOps.INSTANCE;
-            if (registryAccess != null) {
-                ops = RegistryOps.create(JsonOps.INSTANCE, registryAccess);
-            }
-            var result = net.minecraft.server.dialog.Dialog.DIRECT_CODEC.parse(ops, json);
-            String codecError = result.error().map(error -> error.message()).orElse("");
-            if (!codecError.isEmpty() && !codecError.contains("Can't find value")) {
-                throw new IllegalArgumentException(codecError);
-            }
-        } catch (Exception e) {
+            decodeDialog(json, registryAccess);
+            return ValidationResult.success();
+        } catch (RuntimeException e) {
             return ValidationResult.error("Minecraft rejected this dialog: " + e.getMessage());
         }
+    }
 
-        return ValidationResult.success();
+    static Dialog decodeDialog(String json, RegistryAccess registryAccess) {
+        JsonElement document = parseDialogJson(json);
+        var ops = registryAccess == null ? JsonOps.INSTANCE : RegistryOps.create(JsonOps.INSTANCE, registryAccess);
+        return Dialog.DIRECT_CODEC.parse(ops, document).getOrThrow();
+    }
+
+    static JsonElement parseDialogJson(String json) {
+        JsonElement document = parseJson(json);
+        if (!document.isJsonObject()) throw new IllegalArgumentException("A dialog must be a JSON object.");
+        return document;
+    }
+
+    static JsonElement parseJson(String json) {
+        JsonElement document = STRICT_JSON.fromJson(json, JsonElement.class);
+        if (document == null) throw new IllegalArgumentException("JSON is empty.");
+        return document;
     }
 
     public static ValidationResult validateAction(ClickAction action) {
@@ -195,6 +229,10 @@ public class DialogEditorValidator {
         return value != null && value.matches("^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$");
     }
 
+    public static boolean isDialogTag(String value) {
+        return value != null && value.startsWith("#") && isValidIdentifier(value.substring(1));
+    }
+
     public static boolean isValidUrl(String value) {
         if (value == null || value.isBlank()) return false;
         try {
@@ -212,7 +250,7 @@ public class DialogEditorValidator {
     public static boolean isJsonObject(String value) {
         if (value == null || value.isBlank()) return false;
         try {
-            return JsonParser.parseString(value).isJsonObject();
+            return parseJson(value).isJsonObject();
         } catch (Exception e) {
             return false;
         }
@@ -221,7 +259,7 @@ public class DialogEditorValidator {
     public static boolean isJsonValueOrEmpty(String value) {
         if (value == null || value.isBlank()) return true;
         try {
-            JsonParser.parseString(value);
+            parseJson(value);
             return true;
         } catch (Exception e) {
             return false;

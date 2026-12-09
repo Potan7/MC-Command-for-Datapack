@@ -1,6 +1,7 @@
 package com.potan.mapmakerutils.mixin.client;
 
 import com.potan.mapmakerutils.ReloadDiagnostics;
+import com.potan.mapmakerutils.RegistryValidationDiagnostics;
 import com.potan.mapmakerutils.ModGlobalState;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey; // 임포트 필수
@@ -24,7 +25,7 @@ public class RegistryErrorMixin {
             Map<ResourceKey<?>, Exception> errors,
             CallbackInfoReturnable<?> cir
     ) {
-        if (errors != null && !errors.isEmpty()) {
+        if (!RegistryValidationDiagnostics.active() && errors != null && !errors.isEmpty()) {
             // 첫 번째 오류를 가져옵니다.
             Map.Entry<ResourceKey<?>, Exception> entry = errors.entrySet().iterator().next();
 

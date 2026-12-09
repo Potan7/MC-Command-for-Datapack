@@ -41,7 +41,7 @@
   "mapmakerutils.ui.editor.field.multiline_height": "세로 높이",
   "mapmakerutils.ui.editor.field.value_on_true": "참일 때 반환값",
   "mapmakerutils.ui.editor.field.value_on_false": "거짓일 때 반환값",
-  "mapmakerutils.ui.editor.field.options": "옵션 목록 (쉼표 구분 id:display[:init])",
+  "mapmakerutils.ui.editor.field.options": "선택지 JSON 배열 (id, display, initial)",
   "mapmakerutils.ui.editor.field.label_format": "라벨 포맷",
   "mapmakerutils.ui.editor.field.start": "최소값",
   "mapmakerutils.ui.editor.field.end": "최대값",

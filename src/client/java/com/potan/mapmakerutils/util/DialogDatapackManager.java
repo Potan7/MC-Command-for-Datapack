@@ -1,14 +1,12 @@
 package com.potan.mapmakerutils.util;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
-import com.mojang.serialization.DataResult;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
 import com.potan.mapmakerutils.util.DialogJsonGenerator.DialogModel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
@@ -18,12 +16,13 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.dialog.Dialog;
 import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.util.TreeSet;
 import java.util.List;
 
 public class DialogDatapackManager {
@@ -58,15 +57,15 @@ public class DialogDatapackManager {
     public static class LoadResult {
         private final boolean success;
         private final String errorMessage;
-        private final DialogModel model;
+        private final String json;
         private final String namespace;
         private final String filename;
         private final String datapackName;
 
-        public LoadResult(boolean success, String errorMessage, DialogModel model, String namespace, String filename, String datapackName) {
+        private LoadResult(boolean success, String errorMessage, String json, String namespace, String filename, String datapackName) {
             this.success = success;
             this.errorMessage = errorMessage;
-            this.model = model;
+            this.json = json;
             this.namespace = namespace;
             this.filename = filename;
             this.datapackName = datapackName;
@@ -74,7 +73,7 @@ public class DialogDatapackManager {
 
         public boolean isSuccess() { return success; }
         public String getErrorMessage() { return errorMessage; }
-        public DialogModel getModel() { return model; }
+        public String getJson() { return json; }
         public String getNamespace() { return namespace; }
         public String getFilename() { return filename; }
         public String getDatapackName() { return datapackName; }
@@ -83,49 +82,38 @@ public class DialogDatapackManager {
             return new LoadResult(false, errorMessage, null, null, null, null);
         }
 
-        public static LoadResult success(DialogModel model, String namespace, String filename, String datapackName) {
-            return new LoadResult(true, null, model, namespace, filename, datapackName);
+        public static LoadResult success(String json, String namespace, String filename, String datapackName) {
+            return new LoadResult(true, null, json, namespace, filename, datapackName);
         }
     }
 
     public static List<String> scanExistingDialogs(IntegratedServer server) {
-        List<String> list = new ArrayList<>();
-        if (server == null) return list;
-        try {
-            Path datapackDir = server.getWorldPath(LevelResource.DATAPACK_DIR);
-            File[] datapacks = datapackDir.toFile().listFiles();
-            if (datapacks != null) {
-                for (File dp : datapacks) {
-                    if (dp.isDirectory()) {
-                        File dataDir = new File(dp, "data");
-                        if (dataDir.exists() && dataDir.isDirectory()) {
-                            File[] namespaces = dataDir.listFiles();
-                            if (namespaces != null) {
-                                for (File ns : namespaces) {
-                                    if (ns.isDirectory()) {
-                                        File dialogDir = new File(ns, "dialog");
-                                        if (dialogDir.exists() && dialogDir.isDirectory()) {
-                                            File[] files = dialogDir.listFiles();
-                                            if (files != null) {
-                                                for (File f : files) {
-                                                    if (f.isFile() && f.getName().endsWith(".json")) {
-                                                        String name = f.getName().substring(0, f.getName().length() - 5);
-                                                        list.add(ns.getName() + ":" + name);
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+        if (server == null) return List.of();
+
+        var dialogs = new TreeSet<String>();
+        server.registryAccess().lookupOrThrow(Registries.DIALOG).keySet()
+                .forEach(id -> dialogs.add(id.toString()));
+
+        File[] datapacks = server.getWorldPath(LevelResource.DATAPACK_DIR).toFile().listFiles();
+        if (datapacks == null) return List.copyOf(dialogs);
+        for (File pack : datapacks) {
+            Path data = pack.toPath().resolve("data");
+            if (!Files.isDirectory(data)) continue;
+            try (var files = Files.walk(data)) {
+                files.filter(Files::isRegularFile).forEach(file -> {
+                    Path relative = data.relativize(file);
+                    if (relative.getNameCount() >= 3 && relative.getName(1).toString().equals("dialog")) {
+                        String name = relative.subpath(2, relative.getNameCount()).toString().replace('\\', '/');
+                        if (name.endsWith(".json")) {
+                            dialogs.add(relative.getName(0) + ":" + name.substring(0, name.length() - 5));
                         }
                     }
-                }
+                });
+            } catch (java.io.IOException | java.io.UncheckedIOException ignored) {
+                // Still list dialogs available in the active registry and other packs.
             }
-        } catch (Exception e) {
-            // ignore
         }
-        return list;
+        return List.copyOf(dialogs);
     }
 
     public static LoadResult loadDialog(IntegratedServer server, String dialogId) {
@@ -133,45 +121,65 @@ public class DialogDatapackManager {
             return LoadResult.failure("Integrated server is not running.");
         }
 
-        String ns = "my_datapack";
-        String fn = dialogId;
-        if (dialogId.contains(":")) {
-            String[] parts = dialogId.split(":", 2);
-            ns = parts[0];
-            fn = parts[1];
-        }
+        int separator = dialogId.indexOf(':');
+        String ns = separator < 0 ? "my_datapack" : dialogId.substring(0, separator);
+        String fn = separator < 0 ? dialogId : dialogId.substring(separator + 1);
 
         try {
             Path datapackDir = server.getWorldPath(LevelResource.DATAPACK_DIR);
-            File dialogFile = null;
-            File[] datapacks = datapackDir.toFile().listFiles();
-            String detectedDatapackName = "mapmakerutils_generated";
-            long latestTime = -1;
-            if (datapacks != null) {
-                for (File dp : datapacks) {
-                    if (dp.isDirectory()) {
-                        File targetFile = new File(dp, "data/" + ns + "/dialog/" + fn + ".json");
-                        if (targetFile.exists()) {
-                            if (targetFile.lastModified() > latestTime) {
-                                latestTime = targetFile.lastModified();
-                                dialogFile = targetFile;
-                                detectedDatapackName = dp.getName();
-                            }
+            String defaultPack = "mapmakerutils_generated";
+            if (!isSafeDestination(ns, fn, defaultPack)) {
+                return LoadResult.failure("Invalid dialog ID.");
+            }
+
+            var id = Identifier.fromNamespaceAndPath(ns, fn);
+            var file = DialogPackValidation.DIALOG_FILES.idToFile(id);
+            var relative = Path.of("data", ns, file.getPath());
+            try (var resources = activeResources(server)) {
+                var effective = resources.getResource(file);
+                if (effective.isPresent()) {
+                    var resource = effective.get();
+                    String json = resource.readAllAsString();
+                    String packId = resource.sourcePackId();
+                    if (packId.startsWith("file/")) {
+                        String name = packId.substring("file/".length());
+                        Path localFile = datapackDir.resolve(name).resolve(relative);
+                        if (isSafeDestination(ns, fn, name) && Files.isRegularFile(localFile)
+                                && json.equals(Files.readString(localFile))) {
+                            return LoadResult.success(json, ns, fn, name);
                         }
                     }
+                    return LoadResult.success(json, ns, fn, defaultPack);
                 }
             }
 
-            if (dialogFile != null && dialogFile.exists()) {
-                String json = Files.readString(dialogFile.toPath());
-                DialogModel loadedModel = DialogJsonGenerator.deserialize(json);
-                return LoadResult.success(loadedModel, ns, fn, detectedDatapackName);
-            } else {
-                return LoadResult.failure("Dialog file not found.");
+            if (Files.isDirectory(datapackDir)) {
+                try (var entries = Files.list(datapackDir)) {
+                    var drafts = entries.filter(path -> isSafeDestination(ns, fn, path.getFileName().toString()))
+                            .filter(path -> Files.isRegularFile(path.resolve(relative))).limit(2).toList();
+                    if (drafts.size() > 1) {
+                        return LoadResult.failure("Multiple inactive packs define " + id + ". Enable the pack to edit.");
+                    }
+                    if (!drafts.isEmpty()) {
+                        var draft = drafts.getFirst();
+                        return LoadResult.success(Files.readString(draft.resolve(relative)), ns, fn, draft.getFileName().toString());
+                    }
+                }
             }
+            var access = server.registryAccess();
+            var registered = access.lookupOrThrow(Registries.DIALOG).get(id);
+            String json = registered.isPresent()
+                    ? Dialog.DIRECT_CODEC.encodeStart(RegistryOps.create(JsonOps.INSTANCE, access), registered.get().value())
+                            .getOrThrow().toString()
+                    : null;
+            return LoadResult.success(json, ns, fn, defaultPack);
         } catch (Exception e) {
             return LoadResult.failure(e.getMessage());
         }
+    }
+
+    private static MultiPackResourceManager activeResources(IntegratedServer server) {
+        return new MultiPackResourceManager(PackType.SERVER_DATA, server.getPackRepository().openAllSelected());
     }
 
     public static boolean doesDatapackExist(IntegratedServer server, String datapackName) {
@@ -192,16 +200,34 @@ public class DialogDatapackManager {
             String datapackName,
             DialogModel model
     ) {
+        return saveToDatapack(server, namespace, filename, datapackName, DialogJsonGenerator.serialize(model, true));
+    }
+
+    public static SaveResult saveToDatapack(
+            IntegratedServer server, String namespace, String filename, String datapackName, String json
+    ) {
         if (server == null) {
             return SaveResult.failure("Saving dialogs is available in singleplayer worlds only.");
         }
 
+        if (!isSafeDestination(namespace, filename, datapackName)) {
+            return SaveResult.failure("Invalid dialog ID or data pack folder.");
+        }
+
+        Path targetDatapack = server.getWorldPath(LevelResource.DATAPACK_DIR).resolve(datapackName);
+        String packId = "file/" + datapackName;
+        var id = Identifier.fromNamespaceAndPath(namespace, filename);
         try {
-            Path datapackDir = server.getWorldPath(LevelResource.DATAPACK_DIR);
-            Path targetDatapack = datapackDir.resolve(datapackName);
+            DialogPackValidation.validate(server, targetDatapack, packId, id, json);
+        } catch (RuntimeException e) {
+            return SaveResult.failure("Minecraft rejected the dialog for this pack: " + e.getMessage());
+        }
+
+        try {
             Path dialogDir = targetDatapack.resolve("data").resolve(namespace).resolve("dialog");
 
-            Files.createDirectories(dialogDir);
+            Path targetFile = dialogDir.resolve(filename + ".json");
+            Files.createDirectories(targetFile.getParent());
 
             // Write pack.mcmeta if not present
             Path mcmeta = targetDatapack.resolve("pack.mcmeta");
@@ -213,60 +239,51 @@ public class DialogDatapackManager {
                 Files.writeString(mcmeta, desc);
             }
 
-            Path targetFile = dialogDir.resolve(filename + ".json");
-            String json = DialogJsonGenerator.serialize(model, true);
             Files.writeString(targetFile, json);
 
-            // Hot-swap in-memory registry
-            boolean hotSwapped = false;
-            String hotSwapError = null;
-            try {
-                JsonElement jsonElement = JsonParser.parseString(json);
-                DataResult<Holder<net.minecraft.server.dialog.Dialog>> parseResult =
-                        net.minecraft.server.dialog.Dialog.CODEC.parse(
-                                RegistryOps.create(JsonOps.INSTANCE, server.registryAccess()),
-                                jsonElement
-                        );
-                Holder<net.minecraft.server.dialog.Dialog> dialogHolder =
-                        parseResult.getOrThrow(msg -> new RuntimeException("Failed to parse Dialog: " + msg));
-                net.minecraft.server.dialog.Dialog parsedDialog = dialogHolder.value();
-
-                String dialogIdStr = namespace + ":" + filename;
-
-                // 1. Hot-swap server registry
-                Registry<net.minecraft.server.dialog.Dialog> dialogRegistry =
-                        server.registryAccess().lookupOrThrow(Registries.DIALOG);
-                hotSwapRegistry(dialogRegistry, json, parsedDialog, dialogIdStr);
-
-                // 2. Hot-swap client registry
-                try {
-                    Minecraft mc = Minecraft.getInstance();
-                    if (mc.level != null) {
-                        Registry<net.minecraft.server.dialog.Dialog> clientRegistry =
-                                mc.level.registryAccess().lookupOrThrow(Registries.DIALOG);
-                        hotSwapRegistry(clientRegistry, json, parsedDialog, dialogIdStr);
-                    }
-                } catch (Exception ce) {
-                    // ignore client registry hot-swap failure
+            try (var resources = activeResources(server)) {
+                var effective = resources.getResource(DialogPackValidation.DIALOG_FILES.idToFile(id));
+                if (effective.isPresent() && (!effective.get().sourcePackId().equals(packId)
+                        || !json.equals(effective.get().readAllAsString()))) {
+                    return SaveResult.success(false, "Another active pack or overlay provides " + id + ".");
                 }
 
-                hotSwapped = true;
+                var serverAccess = server.registryAccess();
+                Dialog serverDialog = DialogEditorValidator.decodeDialog(json, serverAccess);
+                var level = Minecraft.getInstance().level;
+                if (level != null) {
+                    var clientAccess = level.registryAccess();
+                    Dialog clientDialog = DialogEditorValidator.decodeDialog(json, clientAccess);
+                    hotSwapRegistry(clientAccess.lookupOrThrow(Registries.DIALOG), clientDialog, id.toString());
+                }
+                hotSwapRegistry(serverAccess.lookupOrThrow(Registries.DIALOG), serverDialog, id.toString());
+                return SaveResult.success(true, null);
             } catch (Exception e) {
-                if (e.getMessage() == null || !e.getMessage().contains("Failed to parse Dialog")) {
-                    e.printStackTrace();
-                }
-                hotSwapError = e.getMessage();
+                return SaveResult.success(false, "The file passed pack validation. Reopen the world with the pack enabled to apply it. "
+                        + e.getMessage());
             }
-
-            return SaveResult.success(hotSwapped, hotSwapError);
         } catch (Exception e) {
             return SaveResult.failure("Failed to save file: " + e.getMessage());
         }
     }
 
+    public static boolean isSafeDestination(String namespace, String filename, String datapackName) {
+        if (!namespace.matches("[a-z0-9_.-]+") || !filename.matches("[a-z0-9_./-]+")
+                || !datapackName.matches("[a-zA-Z0-9_.-]+")) {
+            return false;
+        }
+        if (namespace.endsWith(".") || datapackName.endsWith(".")) return false;
+        String[] segments = filename.split("/", -1);
+        for (int i = 0; i < segments.length; i++) {
+            String segment = segments[i];
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")
+                    || (i < segments.length - 1 && segment.endsWith("."))) return false;
+        }
+        return true;
+    }
+
     private static void hotSwapRegistry(
             Registry<net.minecraft.server.dialog.Dialog> registry,
-            String json,
             net.minecraft.server.dialog.Dialog parsedDialog,
             String dialogIdStr
     ) throws Exception {

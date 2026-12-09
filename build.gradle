@@ -30,6 +30,16 @@ loom {
 
 }
 
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = 'mapmakerutils_dialog_tests'
+		enableGameTests = false
+		enableClientGameTests = true
+		clearRunDirectory = false
+	}
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
@@ -108,6 +118,19 @@ tasks.register('checkReloadDiagnostics', JavaExec) {
 }
 tasks.named('check') { dependsOn 'checkReloadDiagnostics' }
 tasks.named('test') { exclude '**/ReloadDiagnosticsCheck.class' }
+
+sourceSets.test.compileClasspath += sourceSets.client.output
+sourceSets.test.runtimeClasspath += sourceSets.client.output
+
+tasks.register('checkDialogExport', JavaExec) {
+	dependsOn testClasses
+	workingDir = layout.buildDirectory.get().asFile
+	classpath = sourceSets.test.runtimeClasspath
+	mainClass = 'com.potan.mapmakerutils.DialogExportCheck'
+	enableAssertions = true
+}
+tasks.named('check') { dependsOn 'checkDialogExport' }
+tasks.named('test') { exclude '**/DialogExportCheck.class' }
 
 tasks.register('inspectClasspath') {
 	doLast {

@@ -1,5 +1,5 @@
 # Map Maker's Utils (MMU)
-**Streamline your Map Making & Data Pack workflow in Minecraft 26.3**
+**Streamline your Map Making & Data Pack workflow in Minecraft 26.4**
 마인크래프트 맵 제작과 데이터팩 개발을 위한 유틸리티 모드입니다.
 
 ## Download / 다운로드
@@ -35,6 +35,8 @@
 *   **`/dialogeditor [dialogId]`** (after 1.2.0)
     *   **EN**: Opens an in-game editor for creating a new Dialog or editing an existing Dialog by ID. Supports all Minecraft Dialog types, validates and normalizes input values, saves the JSON into a world data pack, and applies changes immediately through registry hot-swapping. Shows a warning screen if the target datapack does not exist yet (added in 1.2.1).
     *   **KR**: 새로운 Dialog를 만들거나 ID로 기존 Dialog를 편집할 수 있는 인게임 편집기를 엽니다. Minecraft의 모든 Dialog 유형을 지원하며, 입력값을 검증 및 보정하고 월드 데이터팩에 JSON을 저장한 뒤 레지스트리 hot-swap을 통해 변경사항을 즉시 적용합니다. 아직 존재하지 않는 데이터팩에 저장하려 할 시 경고 화면을 띄워줍니다 (1.2.1 추가).
+    *   **EN**: Dialog lists accept a single `#namespace:tag` or a list of IDs and inline dialogs. Single-option inputs use a JSON array. Use **Edit JSON** to edit the full document. Copy checks the live registry. Save checks the target pack alongside the active packs, including dialog references that load when the world reopens.
+    *   **KR**: Dialog 목록에 `#namespace:tag` 하나를 지정하거나 ID와 인라인 Dialog를 추가할 수 있습니다. 단일 선택 입력의 선택지는 JSON 배열로 편집합니다. **Edit JSON**에서 전체 문서를 직접 편집할 수 있습니다. 복사할 때는 현재 레지스트리를, 저장할 때는 대상 팩과 활성 팩을 함께 검사하므로 월드를 다시 열 때 로드되는 Dialog 참조도 저장할 수 있습니다.
 *   **`/openpackfolder`**
     *   **EN**: (Singleplayer Only) Instantly opens the `datapacks` folder of the current world in your OS file explorer.
     *   **KR**: (싱글플레이 전용) 현재 월드의 `datapacks` 폴더를 파일 탐색기로 즉시 엽니다.
@@ -54,9 +56,9 @@
 ---
 
 ## Development setup config / 개발 환경 설정
-The mod creates `config/mapmakerutils.json` on startup. Edit `devSetupCommands` to add, remove, or reorder commands. The file is read again on every `/devsetup`; no restart is needed. On multiplayer servers, edit the server's config. Commands run in order as the caller, with their position, dimension and permissions. A leading `/` is optional. Invalid JSON or entries prevent execution without overwriting the file; individual command errors are reported by Minecraft.
+The mod creates `config/mapmakerutils.json` on startup. Edit `devSetupCommands` to add, remove, or reorder commands. Commands run in order as the caller, with their position, dimension and permissions. A leading `/` is optional. Invalid JSON or entries prevent execution without overwriting the file; individual command errors are reported by Minecraft.
 
-모드 실행 시 `config/mapmakerutils.json`이 생성됩니다. `devSetupCommands` 목록을 수정해 명령을 추가·삭제하거나 순서를 바꿀 수 있습니다. `/devsetup`을 실행할 때마다 파일을 다시 읽으므로 재시작이 필요 없습니다. 멀티플레이에서는 서버의 설정 파일을 수정하세요. 명령은 실행자의 위치·차원·권한을 기준으로 순서대로 실행하며, 앞의 `/`는 생략할 수 있습니다. 잘못된 JSON이나 목록 항목은 실행을 중단하고 기존 파일을 유지합니다. 개별 명령어 오류는 Minecraft가 표시합니다.
+모드 실행 시 `config/mapmakerutils.json`이 생성됩니다. `devSetupCommands` 목록을 수정해 명령을 추가·삭제하거나 순서를 바꿀 수 있습니다. 명령은 실행자의 위치·차원·권한을 기준으로 순서대로 실행하며, 앞의 `/`는 생략할 수 있습니다. 잘못된 JSON이나 목록 항목은 실행을 중단하고 기존 파일을 유지합니다. 개별 명령어 오류는 Minecraft가 표시합니다.
 
 ```json
 {
@@ -72,10 +74,8 @@ The mod creates `config/mapmakerutils.json` on startup. Edit `devSetupCommands` 
 ```
 
 ## Requirements / 요구 사양
-*   **Minecraft**: 26.3 (v26.3-1.3.0). For Minecraft 26.2, use the `26.2` branch (v26.2-1.2.2).
-*   **Java**: 25+
-*   **Fabric Loader**: 0.19.5+
-*   **Fabric API**: Required
+*   **Minecraft**: 26.4 (v26.4-1.3.0). For earlier versions, see the [Modrinth version history](https://modrinth.com/mod/map-maker-utils/versions).
+*   **Fabric Loader**: 0.20.1+
 
 ## License / 라이선스
 This mod is available under the **MIT License**.
@@ -86,6 +86,9 @@ This mod is available under the **MIT License**.
 ---
 
 ## Changelog / 변경 사항
+### v26.4-1.3.0
+- Update to Minecraft 26.4, Fabric Loader 0.20.1, Fabric API 0.169.2+26.4
+
 ### v26.3-1.3.0
 - Show registry file paths, including registry folders, on the data pack loading failure screen; wrap long paths to fit the screen.
 - Add `/devsetup` with configurable commands in `config/mapmakerutils.json` for world development settings.

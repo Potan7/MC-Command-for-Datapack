@@ -18,13 +18,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.potan.mapmakerutils.screen.DialogEditorScreen;
-import com.potan.mapmakerutils.util.DialogJsonGenerator;
 import com.potan.mapmakerutils.util.DialogDatapackManager;
-import java.nio.file.Files;
-import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.resources.Identifier;
 
 public class MapMakerUtilsClient implements ClientModInitializer {
@@ -57,7 +54,7 @@ public class MapMakerUtilsClient implements ClientModInitializer {
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
 			dispatcher.register(LiteralArgumentBuilder.<FabricClientCommandSource>literal("dialogeditor")
 				.executes(this::openEditorEmpty)
-				.then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("dialogId", StringArgumentType.greedyString())
+				.then(RequiredArgumentBuilder.<FabricClientCommandSource, String>argument("dialogId", StringArgument.greedyString())
 					.suggests((context, builder) -> {
 						String remaining = builder.getRemaining().toLowerCase();
 						for (String id : DialogDatapackManager.scanExistingDialogs(Minecraft.getInstance().getSingleplayerServer())) {
@@ -82,7 +79,7 @@ public class MapMakerUtilsClient implements ClientModInitializer {
 
 	int openEditorExisting(CommandContext<FabricClientCommandSource> context) {
 		Minecraft mc = Minecraft.getInstance();
-		String dialogIdStr = StringArgumentType.getString(context, "dialogId");
+		String dialogIdStr = StringArgument.getString(context, "dialogId");
 
 		Identifier dialogId;
 		try {
@@ -92,55 +89,20 @@ public class MapMakerUtilsClient implements ClientModInitializer {
 			return 0;
 		}
 
-		String namespace = dialogId.getNamespace();
-		String filename = dialogId.getPath();
-
-		final String finalNamespace = namespace;
-		final String finalFilename = filename;
-
 		IntegratedServer server = mc.getSingleplayerServer();
-		if (server != null) {
-			try {
-				Path datapackDir = server.getWorldPath(LevelResource.DATAPACK_DIR);
-				File dialogFile = null;
-				File[] datapacks = datapackDir.toFile().listFiles();
-				String datapackName = "mapmakerutils_generated";
-				long latestTime = -1;
-				if (datapacks != null) {
-					for (File dp : datapacks) {
-						if (dp.isDirectory()) {
-							File targetFile = new File(dp, "data/" + finalNamespace + "/dialog/" + finalFilename + ".json");
-							if (targetFile.exists()) {
-								if (targetFile.lastModified() > latestTime) {
-									latestTime = targetFile.lastModified();
-									dialogFile = targetFile;
-									datapackName = dp.getName();
-								}
-							}
-						}
-					}
-				}
-
-				final String finalDatapackName = datapackName;
-				if (dialogFile != null && dialogFile.exists()) {
-					String json = Files.readString(dialogFile.toPath());
-					DialogJsonGenerator.DialogModel model = DialogJsonGenerator.deserialize(json);
-					mc.execute(() -> {
-						mc.setScreenAndShow(new DialogEditorScreen(model, finalNamespace, finalFilename, finalDatapackName));
-					});
-				} else {
-					mc.execute(() -> {
-						mc.setScreenAndShow(new DialogEditorScreen(null, finalNamespace, finalFilename, finalDatapackName));
-					});
-				}
-			} catch (Exception e) {
-				context.getSource().sendError(Component.literal("§cError reading dialog file: " + e.getMessage()));
-				return 0;
-			}
-		} else {
+		if (server == null) {
 			context.getSource().sendError(Component.translatable("mapmakerutils.error.singleplayer_only"));
 			return 0;
 		}
+
+		var loaded = DialogDatapackManager.loadDialog(server, dialogId.toString());
+		if (!loaded.isSuccess()) {
+			context.getSource().sendError(Component.literal("Error reading dialog: " + loaded.getErrorMessage()));
+			return 0;
+		}
+
+		mc.execute(() -> mc.setScreenAndShow(DialogEditorScreen.fromJson(
+				loaded.getJson(), loaded.getNamespace(), loaded.getFilename(), loaded.getDatapackName())));
 
 		return Command.SINGLE_SUCCESS;
 	}

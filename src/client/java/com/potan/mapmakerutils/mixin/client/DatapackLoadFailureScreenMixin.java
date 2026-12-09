@@ -18,7 +18,7 @@ public class DatapackLoadFailureScreenMixin extends Screen {
     }
 
     @Inject(method = "extractRenderState", at = @At("TAIL"))
-    public void renderErrorDetails(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a, CallbackInfo ci) {
+    public void renderErrorDetails(GuiGraphicsExtractor graphics, CallbackInfo ci) {
         // 에러 내용이 없으면 아무것도 안 함
         if (ModGlobalState.lastDatapackErrorDetails == null) return;
 

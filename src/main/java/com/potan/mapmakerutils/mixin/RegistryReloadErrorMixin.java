@@ -1,6 +1,7 @@
 package com.potan.mapmakerutils.mixin;
 
 import com.potan.mapmakerutils.ReloadDiagnostics;
+import com.potan.mapmakerutils.RegistryValidationDiagnostics;
 import net.minecraft.ReportedException;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
@@ -16,6 +17,6 @@ public class RegistryReloadErrorMixin {
     @Inject(method = "logErrors", at = @At("HEAD"))
     private static void mapmakerutils$captureLocations(Map<ResourceKey<?>, Exception> errors,
                                                       CallbackInfoReturnable<ReportedException> cir) {
-        errors.forEach(ReloadDiagnostics::recordRegistryError);
+        if (!RegistryValidationDiagnostics.record(errors)) errors.forEach(ReloadDiagnostics::recordRegistryError);
     }
 }

@@ -1,6 +1,5 @@
 package com.potan.mapmakerutils;
 
-import com.mojang.brigadier.CommandDispatcher;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.functions.CommandFunction;
 import net.minecraft.core.registries.Registries;
@@ -40,8 +39,9 @@ public class ReloadDiagnosticsCheck {
         try {
             IllegalArgumentException parseError;
             try {
-                CommandFunction.fromLines(Identifier.parse("test:broken"), new CommandDispatcher<CommandSourceStack>(),
-                        null, List.of("# comment", "/say invalid"));
+                CommandFunction.<CommandSourceStack>fromLines(Identifier.parse("test:broken"), id -> reader -> {
+                    throw new AssertionError("Invalid function line reached the command parser");
+                }, List.of("# comment", "/say invalid"));
                 throw new AssertionError("Invalid function accepted");
             } catch (IllegalArgumentException e) {
                 parseError = e;

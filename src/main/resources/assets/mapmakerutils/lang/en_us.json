@@ -41,7 +41,7 @@
   "mapmakerutils.ui.editor.field.multiline_height": "Height",
   "mapmakerutils.ui.editor.field.value_on_true": "Value on True",
   "mapmakerutils.ui.editor.field.value_on_false": "Value on False",
-  "mapmakerutils.ui.editor.field.options": "Options (comma-separated id:display[:init])",
+  "mapmakerutils.ui.editor.field.options": "Options JSON array (id, display, initial)",
   "mapmakerutils.ui.editor.field.label_format": "Label Format",
   "mapmakerutils.ui.editor.field.start": "Start",
   "mapmakerutils.ui.editor.field.end": "End",

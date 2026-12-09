@@ -8,8 +8,10 @@ import com.potan.mapmakerutils.util.DialogDatapackManager;
 import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -44,18 +46,20 @@ import java.util.Set;
 
 public class DialogEditorScreen extends Screen {
 
-    private final DialogModel model;
+    private DialogModel model;
+    private String rawJson;
     private String namespace = "my_datapack";
     private String filename = "new_dialog";
     private String datapackName = "mapmakerutils_generated";
 
     // Navigation state
     private enum ScreenState {
-        MAIN, EDIT_BODY, EDIT_INPUT, EDIT_ACTIONS, EDIT_SINGLE_ACTION, LIST_EXISTING
+        MAIN, EDIT_BODY, EDIT_INPUT, EDIT_ACTIONS, EDIT_SINGLE_ACTION, LIST_EXISTING, RAW_JSON
     }
     private ScreenState state = ScreenState.MAIN;
     private int selectedElementIndex = -1;
     private ClickAction selectedClickAction = null;
+    private boolean subEditorChanged;
     private net.minecraft.client.gui.components.CommandSuggestions commandSuggestions = null;
 
     // UI Widgets for MAIN state
@@ -126,6 +130,58 @@ public class DialogEditorScreen extends Screen {
         this.datapackName = datapackName;
     }
 
+    public static DialogEditorScreen fromJson(String json, String namespace, String filename, String datapackName) {
+        DialogEditorScreen screen = new DialogEditorScreen(null, namespace, filename, datapackName);
+        if (json != null) screen.loadEditorJson(json);
+        return screen;
+    }
+
+    private boolean loadForm(String json) {
+        try {
+            DialogModel candidate = DialogJsonGenerator.deserialize(json);
+            var formJson = JsonParser.parseString(DialogJsonGenerator.serialize(candidate, false));
+            if (formJson.equals(JsonParser.parseString(json))) {
+                model = candidate;
+                return true;
+            }
+        } catch (RuntimeException ignored) {
+            // Keep the source editable when it does not match the form model.
+        }
+        return false;
+    }
+
+    private void loadEditorJson(String json) {
+        if (loadForm(json)) {
+            state = ScreenState.MAIN;
+            rawJson = null;
+        } else {
+            state = ScreenState.RAW_JSON;
+            rawJson = json;
+        }
+    }
+
+    @Override
+    public void resize(int width, int height) {
+        boolean changed = subEditorChanged;
+        var values = draftFields().stream().map(EditBox::getValue).toList();
+        super.resize(width, height);
+        var fields = draftFields();
+        for (int i = 0; i < values.size(); i++) {
+            fields.get(i).setValue(values.get(i));
+        }
+        subEditorChanged = changed;
+    }
+
+    private List<EditBox> draftFields() {
+        return switch (state) {
+            case EDIT_BODY, EDIT_INPUT, EDIT_SINGLE_ACTION ->
+                    List.of(editBox1, editBox2, editBox3, editBox4, editBox5, editBox6, editBox7, editBox8);
+            case EDIT_ACTIONS -> java.util.stream.Stream.of(actionColumnsField, actionButtonWidthField)
+                    .filter(java.util.Objects::nonNull).toList();
+            default -> List.of();
+        };
+    }
+
     @Override
     protected void init() {
         this.clearWidgets();
@@ -141,30 +197,40 @@ public class DialogEditorScreen extends Screen {
         inputEditButtons.clear();
         inputDeleteButtons.clear();
 
+        if (state == ScreenState.RAW_JSON) {
+            initRawJsonEditor();
+            return;
+        }
+
         int splitX = this.width / 2;
 
         // --- 1. MAIN STATE WIDGETS ---
         namespaceField = new EditBox(this.font, 10, 20, (splitX - 30) / 2, 14, Component.translatable("mapmakerutils.ui.editor.namespace"));
+        namespaceField.setMaxLength(32767);
         namespaceField.setValue(this.namespace);
         namespaceField.setResponder(val -> this.namespace = val);
         this.addWidgetToMain(namespaceField);
 
         filenameField = new EditBox(this.font, splitX / 2 + 5, 20, (splitX - 30) / 2, 14, Component.translatable("mapmakerutils.ui.editor.filename"));
+        filenameField.setMaxLength(32767);
         filenameField.setValue(this.filename);
         filenameField.setResponder(val -> this.filename = val);
         this.addWidgetToMain(filenameField);
 
         datapackField = new EditBox(this.font, 10, 50, splitX - 20, 14, Component.translatable("mapmakerutils.ui.editor.datapack_folder"));
+        datapackField.setMaxLength(32767);
         datapackField.setValue(this.datapackName);
         datapackField.setResponder(val -> this.datapackName = val);
         this.addWidgetToMain(datapackField);
 
         titleField = new EditBox(this.font, 10, 80, splitX - 20, 14, Component.translatable("mapmakerutils.ui.editor.title"));
+        titleField.setMaxLength(Integer.MAX_VALUE);
         titleField.setValue(model.title);
         titleField.setResponder(val -> model.title = val);
         this.addWidgetToMain(titleField);
 
         externalTitleField = new EditBox(this.font, 10, 110, splitX - 20, 14, Component.translatable("mapmakerutils.ui.editor.external_title"));
+        externalTitleField.setMaxLength(Integer.MAX_VALUE);
         externalTitleField.setValue(model.externalTitle);
         externalTitleField.setResponder(val -> model.externalTitle = val);
         this.addWidgetToMain(externalTitleField);
@@ -289,12 +355,7 @@ public class DialogEditorScreen extends Screen {
         // Footer Actions
         int footerBtnWidth = (splitX - 30) / 3;
         copyJsonBtn = Button.builder(Component.literal("Copy Inline JSON"), b -> {
-            if (!validateForExport()) return;
-            String json = DialogJsonGenerator.serialize(model, false);
-            this.minecraft.keyboardHandler.setClipboard(json);
-            if (this.minecraft.player != null) {
-                this.minecraft.player.sendSystemMessage(Component.literal("§a[MapMakerUtils] Inline JSON copied to clipboard!"));
-            }
+            copyInlineJson();
         }).bounds(10, this.height - 25, footerBtnWidth, 18).build();
         this.addWidgetToMain(copyJsonBtn);
 
@@ -308,6 +369,17 @@ public class DialogEditorScreen extends Screen {
         }).bounds(10 + (footerBtnWidth + 5) * 2, this.height - 25, footerBtnWidth, 18).build();
         this.addWidgetToMain(showBtn);
 
+        this.addWidgetToMain(Button.builder(Component.literal("Edit JSON"), b -> {
+            try {
+                rawJson = DialogJsonGenerator.serialize(model, true);
+            } catch (RuntimeException e) {
+                error(e.getMessage());
+                return;
+            }
+            state = ScreenState.RAW_JSON;
+            clearEditorMessage();
+            init();
+        }).bounds(splitX + 10, this.height - 25, 90, 18).build());
 
         // --- 2. SUB-EDITOR STATE WIDGETS ---
         int colWidth = (splitX - 30) / 2;
@@ -346,7 +418,7 @@ public class DialogEditorScreen extends Screen {
         this.addWidgetToSub(subCheckboxButton2);
 
         Button backBtn = Button.builder(Component.literal("Back to Main List"), b -> {
-            applySubEditorValues();
+            if (!applySubEditorValues()) return;
             if (state == ScreenState.EDIT_SINGLE_ACTION) {
                 state = ScreenState.EDIT_ACTIONS;
             } else {
@@ -462,16 +534,20 @@ public class DialogEditorScreen extends Screen {
                     }
                 } else if (model.type.equals("minecraft:dialog_list")) {
                     EditBox newDialogBox = new EditBox(this.font, 10, currentY, splitX - 70, 14, Component.translatable("mapmakerutils.ui.editor.field.new_dialog_id_hint"));
-                    newDialogBox.setHint(Component.literal("namespace:id"));
+                    newDialogBox.setHint(Component.literal("namespace:id, #namespace:tag, or inline JSON"));
+                    newDialogBox.setMaxLength(32767);
                     this.addWidgetToActions(newDialogBox);
                     
                     Button addDialogBtn = Button.builder(Component.literal("Add"), b -> {
                         String newId = newDialogBox.getValue().trim();
-                        if (DialogEditorValidator.isValidIdentifier(newId) || DialogEditorValidator.isJsonObject(newId)) {
+                        boolean tag = DialogEditorValidator.isDialogTag(newId);
+                        boolean hasTag = !model.dialogs.isEmpty() && DialogEditorValidator.isDialogTag(model.dialogs.getFirst());
+                        if ((tag && model.dialogs.isEmpty()) || (!hasTag
+                                && (DialogEditorValidator.isValidIdentifier(newId) || DialogEditorValidator.isJsonObject(newId)))) {
                             model.dialogs.add(newId);
                             init();
                         } else {
-                            error("Enter a valid dialog ID or inline dialog object.");
+                            error("Use a single #dialog tag, or add dialog IDs and inline dialogs.");
                         }
                     }).bounds(splitX - 55, currentY, 45, 14).build();
                     this.addWidgetToActions(addDialogBtn);
@@ -561,24 +637,24 @@ public class DialogEditorScreen extends Screen {
         boolean sub = (state == ScreenState.EDIT_BODY || state == ScreenState.EDIT_INPUT || state == ScreenState.EDIT_SINGLE_ACTION);
         
         if (datapackField != null) {
-            datapackField.visible = main;
+            datapackField.setVisible(main);
             datapackField.active = main;
         }
         
         for (var w : mainWidgets) {
-            w.visible = main;
+            w.setVisible(main);
             w.active = main;
         }
         for (var w : subWidgets) {
-            w.visible = sub;
+            w.setVisible(sub);
             w.active = sub;
         }
         for (var w : listWidgets) {
-            w.visible = list;
+            w.setVisible(list);
             w.active = list;
         }
         for (var w : actionsWidgets) {
-            w.visible = actions;
+            w.setVisible(actions);
             w.active = actions;
         }
     }
@@ -622,6 +698,7 @@ public class DialogEditorScreen extends Screen {
     }
 
     private void cycleSubDropdownType() {
+        if (!applySubEditorValues()) return;
         if (state == ScreenState.EDIT_BODY && selectedElementIndex >= 0) {
             BodyElement elem = model.body.get(selectedElementIndex);
             elem.type = elem.type.equals("minecraft:plain_message") ? "minecraft:item" : "minecraft:plain_message";
@@ -701,6 +778,7 @@ public class DialogEditorScreen extends Screen {
                 }
             } else {
                 if (input.type.equals("minecraft:text")) {
+                    if (!applySubEditorValues()) return;
                     input.multiline = !input.multiline;
                     btn.setMessage(Component.literal("Multiline: " + input.multiline));
                     setupSubEditorFields();
@@ -713,20 +791,27 @@ public class DialogEditorScreen extends Screen {
 
     private void setupSubEditorFields() {
         if (state == ScreenState.MAIN) return;
+        subEditorChanged = false;
 
         // Reset text boxes visibility
-        editBox1.visible = editBox2.visible = editBox3.visible = editBox4.visible = false;
-        editBox5.visible = editBox6.visible = editBox7.visible = editBox8.visible = false;
-        subDropdownButton1.visible = false;
-        subCheckboxButton1.visible = false;
-        subCheckboxButton2.visible = false;
+        editBox1.setVisible(false);
+        editBox2.setVisible(false);
+        editBox3.setVisible(false);
+        editBox4.setVisible(false);
+        editBox5.setVisible(false);
+        editBox6.setVisible(false);
+        editBox7.setVisible(false);
+        editBox8.setVisible(false);
+        subDropdownButton1.setVisible(false);
+        subCheckboxButton1.setVisible(false);
+        subCheckboxButton2.setVisible(false);
 
         // Reset commandSuggestions
         this.commandSuggestions = null;
 
         if (state == ScreenState.EDIT_BODY && selectedElementIndex >= 0) {
             BodyElement elem = model.body.get(selectedElementIndex);
-            subDropdownButton1.visible = true;
+            subDropdownButton1.setVisible(true);
             subDropdownButton1.setMessage(Component.literal("Type: " + elem.type.replace("minecraft:", "")));
 
             if (elem.type.equals("minecraft:plain_message")) {
@@ -740,14 +825,14 @@ public class DialogEditorScreen extends Screen {
                 setupField(editBox5, "mapmakerutils.ui.editor.field.width", String.valueOf(elem.itemWidth));
                 setupField(editBox6, "mapmakerutils.ui.editor.field.height", String.valueOf(elem.itemHeight));
                 
-                subCheckboxButton1.visible = true;
+                subCheckboxButton1.setVisible(true);
                 subCheckboxButton1.setMessage(Component.literal("Show Decoration: " + elem.showDecoration));
-                subCheckboxButton2.visible = true;
+                subCheckboxButton2.setVisible(true);
                 subCheckboxButton2.setMessage(Component.literal("Show Tooltip: " + elem.showTooltip));
             }
         } else if (state == ScreenState.EDIT_INPUT && selectedElementIndex >= 0) {
             InputControl input = model.inputs.get(selectedElementIndex);
-            subDropdownButton1.visible = true;
+            subDropdownButton1.setVisible(true);
             subDropdownButton1.setMessage(Component.literal("Type: " + input.type.replace("minecraft:", "")));
 
             setupField(editBox1, "mapmakerutils.ui.editor.field.key", input.key);
@@ -757,29 +842,26 @@ public class DialogEditorScreen extends Screen {
             if (input.type.equals("minecraft:text")) {
                 setupField(editBox4, "mapmakerutils.ui.editor.field.initial_value", input.initialText);
                 setupField(editBox5, "mapmakerutils.ui.editor.field.max_length", String.valueOf(input.maxLength));
-                subCheckboxButton1.visible = true;
+                subCheckboxButton1.setVisible(true);
                 subCheckboxButton1.setMessage(Component.literal("Label Visible: " + input.labelVisible));
-                subCheckboxButton2.visible = true;
+                subCheckboxButton2.setVisible(true);
                 subCheckboxButton2.setMessage(Component.literal("Multiline: " + input.multiline));
 
                 if (input.multiline) {
-                    setupField(editBox6, "mapmakerutils.ui.editor.field.max_lines", String.valueOf(input.maxLines));
-                    setupField(editBox7, "mapmakerutils.ui.editor.field.multiline_height", String.valueOf(input.multilineHeight));
+                    setupField(editBox6, "mapmakerutils.ui.editor.field.max_lines", input.maxLines == 0 ? "" : String.valueOf(input.maxLines));
+                    setupField(editBox7, "mapmakerutils.ui.editor.field.multiline_height",
+                            input.multilineHeight == 0 ? "" : String.valueOf(input.multilineHeight));
                 }
             } else if (input.type.equals("minecraft:boolean")) {
-                subCheckboxButton1.visible = true;
+                subCheckboxButton1.setVisible(true);
                 subCheckboxButton1.setMessage(Component.literal("Initial Checked: " + input.initialBoolean));
                 setupField(editBox4, "mapmakerutils.ui.editor.field.value_on_true", input.onTrue);
                 setupField(editBox5, "mapmakerutils.ui.editor.field.value_on_false", input.onFalse);
             } else if (input.type.equals("minecraft:single_option")) {
-                subCheckboxButton1.visible = true;
+                subCheckboxButton1.setVisible(true);
                 subCheckboxButton1.setMessage(Component.literal("Label Visible: " + input.labelVisible));
-                StringBuilder sb = new StringBuilder();
-                for (Option opt : input.options) {
-                    sb.append(opt.id).append(":").append(opt.display).append(opt.initial ? ":init" : "").append(",");
-                }
-                if (sb.length() > 0) sb.setLength(sb.length() - 1);
-                setupField(editBox4, "mapmakerutils.ui.editor.field.options", sb.toString());
+                setupField(editBox4, "mapmakerutils.ui.editor.field.options",
+                        DialogJsonGenerator.encodeOptions(input.options).toString());
             } else if (input.type.equals("minecraft:number_range")) {
                 setupField(editBox4, "mapmakerutils.ui.editor.field.label_format", input.labelFormat);
                 setupField(editBox5, "mapmakerutils.ui.editor.field.start", String.valueOf(input.start));
@@ -789,7 +871,7 @@ public class DialogEditorScreen extends Screen {
             }
 
         } else if (state == ScreenState.EDIT_SINGLE_ACTION && selectedClickAction != null) {
-            subDropdownButton1.visible = true;
+            subDropdownButton1.setVisible(true);
             subDropdownButton1.setMessage(Component.literal("Type: " + selectedClickAction.action.type));
 
             setupField(editBox1, "mapmakerutils.ui.editor.field.btn_label", selectedClickAction.label);
@@ -827,13 +909,16 @@ public class DialogEditorScreen extends Screen {
     }
 
     private void setupField(EditBox box, String placeholderKey, String value) {
-        box.visible = true;
+        box.setVisible(true);
+        box.setMaxLength(Integer.MAX_VALUE);
         box.setHint(Component.translatable(placeholderKey));
+        box.setResponder(null);
         box.setValue(value);
+        box.setResponder(ignored -> subEditorChanged = true);
     }
 
-    private void applySubEditorValues() {
-        if (state == ScreenState.MAIN) return;
+    private boolean applySubEditorValues() {
+        if (!subEditorChanged) return true;
         clearEditorMessage();
 
         if (state == ScreenState.EDIT_BODY && selectedElementIndex >= 0) {
@@ -851,6 +936,14 @@ public class DialogEditorScreen extends Screen {
             }
         } else if (state == ScreenState.EDIT_INPUT && selectedElementIndex >= 0) {
             InputControl input = model.inputs.get(selectedElementIndex);
+            if (input.type.equals("minecraft:single_option")) {
+                try {
+                    input.options = DialogJsonGenerator.parseOptions(editBox4.getValue());
+                } catch (RuntimeException e) {
+                    error("Invalid options JSON: " + e.getMessage());
+                    return false;
+                }
+            }
             input.key = editBox1.getValue();
             input.label = editBox2.getValue();
             input.width = readClampedInt(editBox3, 200, 1, 1024, "Input width");
@@ -865,18 +958,6 @@ public class DialogEditorScreen extends Screen {
             } else if (input.type.equals("minecraft:boolean")) {
                 input.onTrue = editBox4.getValue();
                 input.onFalse = editBox5.getValue();
-            } else if (input.type.equals("minecraft:single_option")) {
-                input.options.clear();
-                String rawOpts = editBox4.getValue();
-                if (!rawOpts.trim().isEmpty()) {
-                    for (String part : rawOpts.split(",")) {
-                        String[] sub = part.split(":");
-                        String id = sub.length > 0 ? sub[0] : "";
-                        String disp = sub.length > 1 ? sub[1] : id;
-                        boolean init = sub.length > 2 && sub[2].equals("init");
-                        input.options.add(new Option(id, disp, init));
-                    }
-                }
             } else if (input.type.equals("minecraft:number_range")) {
                 input.labelFormat = editBox4.getValue();
                 input.start = readFloat(editBox5, 0f, "Range start");
@@ -916,11 +997,8 @@ public class DialogEditorScreen extends Screen {
                 selectedClickAction.action.dynamicAdditions = editBox5.getValue();
             }
             
-            boolean hasAction = cleanType != null && !cleanType.equals("close") && !cleanType.equals("none") && !cleanType.equals("wait_for_response");
-            if (hasAction && (selectedClickAction.label.equals("gui.ok") || selectedClickAction.label.equals("gui.yes") || selectedClickAction.label.equals("gui.no") || selectedClickAction.label.isEmpty())) {
-                selectedClickAction.label = "";
-            }
         }
+        return true;
     }
 
     private void applyActionEditorValues() {
@@ -1010,6 +1088,64 @@ public class DialogEditorScreen extends Screen {
         editorMessageIsError = false;
     }
 
+    private void initRawJsonEditor() {
+        commandSuggestions = null;
+        int fieldWidth = (this.width - 32) / 3;
+        namespaceField = new EditBox(this.font, 8, 25, fieldWidth, 16,
+                Component.translatable("mapmakerutils.ui.editor.namespace"));
+        filenameField = new EditBox(this.font, 12 + fieldWidth, 25, fieldWidth, 16,
+                Component.translatable("mapmakerutils.ui.editor.filename"));
+        datapackField = new EditBox(this.font, 16 + 2 * fieldWidth, 25, fieldWidth, 16,
+                Component.translatable("mapmakerutils.ui.editor.datapack_folder"));
+        namespaceField.setMaxLength(32767);
+        filenameField.setMaxLength(32767);
+        datapackField.setMaxLength(32767);
+        namespaceField.setValue(namespace);
+        filenameField.setValue(filename);
+        datapackField.setValue(datapackName);
+        namespaceField.setResponder(value -> namespace = value);
+        filenameField.setResponder(value -> filename = value);
+        datapackField.setResponder(value -> datapackName = value);
+        addRenderableWidget(namespaceField);
+        addRenderableWidget(filenameField);
+        addRenderableWidget(datapackField);
+
+        var editor = MultiLineEditBox.builder().setX(8).setY(48)
+                .build(this.font, this.width - 16, Math.max(24, this.height - 104), Component.literal("Dialog JSON"));
+        editor.setValue(rawJson);
+        editor.setValueListener(value -> rawJson = value);
+        addRenderableWidget(editor);
+        setInitialFocus(editor);
+
+        int buttonWidth = (this.width - 28) / 4;
+        int buttonY = this.height - 24;
+        addRenderableWidget(Button.builder(Component.literal("Form"), button -> {
+            if (!loadForm(rawJson)) {
+                error("Keep editing this JSON here to preserve fields the form cannot represent.");
+                return;
+            }
+            rawJson = null;
+            state = ScreenState.MAIN;
+            clearEditorMessage();
+            init();
+        }).bounds(8, buttonY, buttonWidth, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Copy JSON"), button -> copyInlineJson())
+                .bounds(12 + buttonWidth, buttonY, buttonWidth, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Save"), button -> handleSave(false))
+                .bounds(16 + 2 * buttonWidth, buttonY, buttonWidth, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("Save & Show"), button -> handleSave(true))
+                .bounds(20 + 3 * buttonWidth, buttonY, buttonWidth, 18).build());
+    }
+
+    private void copyInlineJson() {
+        String json = validatedExportJson(false);
+        if (json == null) return;
+        this.minecraft.keyboardHandler.setClipboard(json);
+        if (this.minecraft.player != null) {
+            this.minecraft.player.sendSystemMessage(Component.literal("§a[MapMakerUtils] Inline JSON copied to clipboard!"));
+        }
+    }
+
     private void handleSave(boolean showAfterSave) {
         this.namespace = namespaceField.getValue().trim();
         this.filename = filenameField.getValue().trim();
@@ -1026,23 +1162,8 @@ public class DialogEditorScreen extends Screen {
             return;
         }
 
-        // Security check: restrict namespace, filename, and datapackName to safe characters to prevent directory traversal
-        if (!this.namespace.matches("^[a-z0-9_.-]+$") || !this.filename.matches("^[a-z0-9_.-]+$")) {
-            error("Namespace and filename must use lowercase letters, underscores, hyphens, or periods.");
-            if (this.minecraft.player != null) {
-                this.minecraft.player.sendSystemMessage(Component.literal("§c[MapMakerUtils] Namespace and Filename must be lowercase alphanumeric, underscores, hyphens, or periods!"));
-            }
-            return;
-        }
-        if (!this.datapackName.matches("^[a-zA-Z0-9_.-]+$")) {
-            error("Datapack name contains invalid characters.");
-            if (this.minecraft.player != null) {
-                this.minecraft.player.sendSystemMessage(Component.literal("§c[MapMakerUtils] Datapack name must be alphanumeric, underscores, hyphens, or periods!"));
-            }
-            return;
-        }
-
-        if (!validateForExport()) {
+        if (!DialogDatapackManager.isSafeDestination(namespace, filename, datapackName)) {
+            error("Invalid dialog ID or data pack folder.");
             return;
         }
 
@@ -1054,6 +1175,8 @@ public class DialogEditorScreen extends Screen {
             }
             return;
         }
+        String json = validatedExportJson(true);
+        if (json == null) return;
 
         // Check if datapack exists
         boolean datapackExists = DialogDatapackManager.doesDatapackExist(server, this.datapackName);
@@ -1062,24 +1185,24 @@ public class DialogEditorScreen extends Screen {
                 (confirmed) -> {
                     this.minecraft.setScreenAndShow(this);
                     if (confirmed) {
-                        executeSave(server, showAfterSave);
+                        executeSave(server, json, showAfterSave);
                     }
                 },
                 Component.translatable("mapmakerutils.ui.warn.new_datapack.title"),
                 Component.translatable("mapmakerutils.ui.warn.new_datapack.desc", this.datapackName)
             ));
         } else {
-            executeSave(server, showAfterSave);
+            executeSave(server, json, showAfterSave);
         }
     }
 
-    private void executeSave(IntegratedServer server, boolean showAfterSave) {
+    private void executeSave(IntegratedServer server, String json, boolean showAfterSave) {
         DialogDatapackManager.SaveResult result = DialogDatapackManager.saveToDatapack(
             server,
             this.namespace,
             this.filename,
             this.datapackName,
-            model
+            json
         );
         if (!result.isSuccess()) {
             error(result.getErrorMessage());
@@ -1098,32 +1221,63 @@ public class DialogEditorScreen extends Screen {
             }
         }
 
-        if (showAfterSave) {
-            if (this.minecraft.player != null) {
-                this.minecraft.player.connection.sendCommand("dialog show @s " + this.namespace + ":" + this.filename);
-                this.onClose();
-            }
+        if (showAfterSave && result.isHotSwapped() && this.minecraft.player != null) {
+            var playerId = this.minecraft.player.getUUID();
+            var dialogId = Identifier.fromNamespaceAndPath(this.namespace, this.filename);
+            this.onClose();
+            server.execute(() -> {
+                var player = server.getPlayerList().getPlayer(playerId);
+                if (player != null) {
+                    server.registryAccess().lookupOrThrow(Registries.DIALOG).get(dialogId).ifPresent(player::openDialog);
+                }
+            });
         }
     }
 
-    private boolean validateForExport() {
+    private String validatedExportJson(boolean savingToPack) {
         clearEditorMessage();
-        DialogEditorValidator.ValidationResult result = DialogEditorValidator.validateForExport(
-            model,
-            this.minecraft.level != null ? this.minecraft.level.registryAccess() : null
-        );
-        if (!result.isValid()) {
-            error(result.getMessage());
-            return false;
+        try {
+            if (state != ScreenState.RAW_JSON) {
+                var form = DialogEditorValidator.validateForm(model);
+                if (!form.isValid()) throw new IllegalArgumentException(form.getMessage());
+            }
+            String json = state == ScreenState.RAW_JSON ? rawJson : DialogJsonGenerator.serialize(model, savingToPack);
+            if (!savingToPack) {
+                var server = this.minecraft.getSingleplayerServer();
+                var access = server != null ? server.registryAccess()
+                        : this.minecraft.level != null ? this.minecraft.level.registryAccess() : null;
+                var result = DialogEditorValidator.validateForExport(json, access);
+                if (!result.isValid()) throw new IllegalArgumentException(result.getMessage());
+            }
+            return json;
+        } catch (RuntimeException e) {
+            error(e.getMessage());
+            if (this.minecraft.player != null) {
+                this.minecraft.player.sendSystemMessage(Component.literal(e.getMessage()));
+            }
+            return null;
         }
-        return true;
     }
 
     // --- Render Logic (Left GUI list & Right WYSIWYG Live Preview) ---
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
+        super.extractRenderState(guiGraphics);
+
+        if (state == ScreenState.RAW_JSON) {
+            int fieldWidth = (this.width - 32) / 3;
+            guiGraphics.text(this.font, Component.translatable("mapmakerutils.ui.editor.namespace"), 8, 13, 0xFFAAAAAA);
+            guiGraphics.text(this.font, Component.translatable("mapmakerutils.ui.editor.filename"), 12 + fieldWidth, 13, 0xFFAAAAAA);
+            guiGraphics.text(this.font, Component.translatable("mapmakerutils.ui.editor.datapack_folder"), 16 + 2 * fieldWidth, 13, 0xFFAAAAAA);
+            if (!editorMessage.isEmpty()) {
+                guiGraphics.enableScissor(8, this.height - 54, this.width - 8, this.height - 26);
+                guiGraphics.textWithWordWrap(this.font, Component.literal(editorMessage), 8, this.height - 53,
+                        this.width - 16, 0xFFFF5555);
+                guiGraphics.disableScissor();
+            }
+            return;
+        }
 
         int splitX = this.width / 2;
         
@@ -1269,7 +1423,7 @@ public class DialogEditorScreen extends Screen {
                 drawOutline(guiGraphics, previewX + 10, currentY, previewWidth - 20, 10, 0xFF555555);
                 String display = "Options...";
                 for (Option opt : input.options) {
-                    if (opt.initial) { display = opt.display; break; }
+                    if (opt.initial) { display = opt.display != null ? opt.display : opt.id; break; }
                 }
                 int optW = this.font.width(display);
                 guiGraphics.text(this.font, display, previewX + (previewWidth - optW) / 2, currentY + 1, 0xFFDDDDDD);
@@ -1297,7 +1451,7 @@ public class DialogEditorScreen extends Screen {
 
         if (this.commandSuggestions != null) {
             this.fixCommandSuggestionsPosition();
-            this.commandSuggestions.extractRenderState(guiGraphics, mouseX, mouseY);
+            this.commandSuggestions.extractRenderState(guiGraphics);
         }
 
         if (!editorMessage.isEmpty()) {
@@ -1356,34 +1510,17 @@ public class DialogEditorScreen extends Screen {
             return;
         }
 
-        DialogModel loadedModel = result.getModel();
+        if (result.getJson() == null) {
+            error("Dialog not found: " + dialogId);
+            return;
+        }
+
         this.namespace = result.getNamespace();
         this.filename = result.getFilename();
         this.datapackName = result.getDatapackName();
-        this.model.type = loadedModel.type;
-        this.model.title = loadedModel.title;
-        this.model.externalTitle = loadedModel.externalTitle;
-        this.model.afterAction = loadedModel.afterAction;
-        this.model.canCloseWithEscape = loadedModel.canCloseWithEscape;
-        this.model.pause = loadedModel.pause;
-        this.model.body = loadedModel.body;
-        this.model.inputs = loadedModel.inputs;
-        this.model.noticeAction = loadedModel.noticeAction;
-        this.model.confirmYes = loadedModel.confirmYes;
-        this.model.confirmNo = loadedModel.confirmNo;
-        this.model.actions = loadedModel.actions;
-        this.model.columns = loadedModel.columns;
-        this.model.exitAction = loadedModel.exitAction;
-        this.model.buttonWidth = loadedModel.buttonWidth;
-        this.model.dialogs = loadedModel.dialogs;
-        
-        if (namespaceField != null) namespaceField.setValue(this.namespace);
-        if (filenameField != null) filenameField.setValue(this.filename);
-        if (datapackField != null) datapackField.setValue(this.datapackName);
-        if (titleField != null) titleField.setValue(this.model.title);
-        if (externalTitleField != null) externalTitleField.setValue(this.model.externalTitle);
-        
-        state = ScreenState.MAIN;
+        scrollAmount = 0;
+        clearEditorMessage();
+        loadEditorJson(result.getJson());
         init();
     }
 
@@ -1431,80 +1568,70 @@ public class DialogEditorScreen extends Screen {
             int bottomLimit = this.height - 30;
 
             if (namespaceField != null) {
-                namespaceField.visible = (namespaceField.getY() >= topLimit && namespaceField.getY() + namespaceField.getHeight() <= bottomLimit);
-                namespaceField.active = namespaceField.visible;
+                updateScrollableWidgetVisibility(namespaceField, topLimit, bottomLimit);
             }
             if (filenameField != null) {
-                filenameField.visible = (filenameField.getY() >= topLimit && filenameField.getY() + filenameField.getHeight() <= bottomLimit);
-                filenameField.active = filenameField.visible;
+                updateScrollableWidgetVisibility(filenameField, topLimit, bottomLimit);
             }
             if (datapackField != null) {
-                datapackField.visible = (datapackField.getY() >= topLimit && datapackField.getY() + datapackField.getHeight() <= bottomLimit);
-                datapackField.active = datapackField.visible;
+                updateScrollableWidgetVisibility(datapackField, topLimit, bottomLimit);
             }
             if (titleField != null) {
-                titleField.visible = (titleField.getY() >= topLimit && titleField.getY() + titleField.getHeight() <= bottomLimit);
-                titleField.active = titleField.visible;
+                updateScrollableWidgetVisibility(titleField, topLimit, bottomLimit);
             }
             if (externalTitleField != null) {
-                externalTitleField.visible = (externalTitleField.getY() >= topLimit && externalTitleField.getY() + externalTitleField.getHeight() <= bottomLimit);
-                externalTitleField.active = externalTitleField.visible;
+                updateScrollableWidgetVisibility(externalTitleField, topLimit, bottomLimit);
             }
             if (typeButton != null) {
-                typeButton.visible = (typeButton.getY() >= topLimit && typeButton.getY() + typeButton.getHeight() <= bottomLimit);
-                typeButton.active = typeButton.visible;
+                updateScrollableWidgetVisibility(typeButton, topLimit, bottomLimit);
             }
             if (escapeButton != null) {
-                escapeButton.visible = (escapeButton.getY() >= topLimit && escapeButton.getY() + escapeButton.getHeight() <= bottomLimit);
-                escapeButton.active = escapeButton.visible;
+                updateScrollableWidgetVisibility(escapeButton, topLimit, bottomLimit);
             }
             if (pauseButton != null) {
-                pauseButton.visible = (pauseButton.getY() >= topLimit && pauseButton.getY() + pauseButton.getHeight() <= bottomLimit);
-                pauseButton.active = pauseButton.visible;
+                updateScrollableWidgetVisibility(pauseButton, topLimit, bottomLimit);
             }
             if (afterActionButton != null) {
-                afterActionButton.visible = (afterActionButton.getY() >= topLimit && afterActionButton.getY() + afterActionButton.getHeight() <= bottomLimit);
-                afterActionButton.active = afterActionButton.visible;
+                updateScrollableWidgetVisibility(afterActionButton, topLimit, bottomLimit);
             }
             if (addBodyBtn != null) {
-                addBodyBtn.visible = (addBodyBtn.getY() >= topLimit && addBodyBtn.getY() + addBodyBtn.getHeight() <= bottomLimit);
-                addBodyBtn.active = addBodyBtn.visible;
+                updateScrollableWidgetVisibility(addBodyBtn, topLimit, bottomLimit);
             }
             if (addInputBtn != null) {
-                addInputBtn.visible = (addInputBtn.getY() >= topLimit && addInputBtn.getY() + addInputBtn.getHeight() <= bottomLimit);
-                addInputBtn.active = addInputBtn.visible;
+                updateScrollableWidgetVisibility(addInputBtn, topLimit, bottomLimit);
             }
             if (editActionsBtn != null) {
-                editActionsBtn.visible = (editActionsBtn.getY() >= topLimit && editActionsBtn.getY() + editActionsBtn.getHeight() <= bottomLimit);
-                editActionsBtn.active = editActionsBtn.visible;
+                updateScrollableWidgetVisibility(editActionsBtn, topLimit, bottomLimit);
             }
 
             for (int i = 0; i < model.body.size(); i++) {
                 if (i < bodyEditButtons.size()) {
                     Button edit = bodyEditButtons.get(i);
-                    edit.visible = (edit.getY() >= topLimit && edit.getY() + edit.getHeight() <= bottomLimit);
-                    edit.active = edit.visible;
+                    updateScrollableWidgetVisibility(edit, topLimit, bottomLimit);
                 }
                 if (i < bodyDeleteButtons.size()) {
                     Button del = bodyDeleteButtons.get(i);
-                    del.visible = (del.getY() >= topLimit && del.getY() + del.getHeight() <= bottomLimit);
-                    del.active = del.visible;
+                    updateScrollableWidgetVisibility(del, topLimit, bottomLimit);
                 }
             }
 
             for (int i = 0; i < model.inputs.size(); i++) {
                 if (i < inputEditButtons.size()) {
                     Button edit = inputEditButtons.get(i);
-                    edit.visible = (edit.getY() >= topLimit && edit.getY() + edit.getHeight() <= bottomLimit);
-                    edit.active = edit.visible;
+                    updateScrollableWidgetVisibility(edit, topLimit, bottomLimit);
                 }
                 if (i < inputDeleteButtons.size()) {
                     Button del = inputDeleteButtons.get(i);
-                    del.visible = (del.getY() >= topLimit && del.getY() + del.getHeight() <= bottomLimit);
-                    del.active = del.visible;
+                    updateScrollableWidgetVisibility(del, topLimit, bottomLimit);
                 }
             }
         }
+    }
+
+    private void updateScrollableWidgetVisibility(AbstractWidget widget, int topLimit, int bottomLimit) {
+        boolean visible = widget.getY() >= topLimit && widget.getY() + widget.getHeight() <= bottomLimit;
+        widget.setVisible(visible);
+        widget.active = visible;
     }
 
     private void setWidgetY(net.minecraft.client.gui.components.AbstractWidget widget, int y) {

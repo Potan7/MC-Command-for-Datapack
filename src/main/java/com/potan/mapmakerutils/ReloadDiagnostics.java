@@ -46,7 +46,7 @@ public final class ReloadDiagnostics {
 
         @Override
         public synchronized void append(LogEvent event) {
-            if (finished || !accepts(event.getLoggerName(), event.getLevel())) return;
+            if (finished || RegistryValidationDiagnostics.active() || !accepts(event.getLoggerName(), event.getLevel())) return;
             entries.addAll(locations(event.getLoggerName(), event.getMessage().getFormattedMessage(), event.getThrown()));
         }
 
